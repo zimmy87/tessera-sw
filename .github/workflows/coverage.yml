@@ -8,6 +8,11 @@ on:
   merge_group:
     branches: [ main, dev, fw-main ]
   workflow_dispatch:
+    inputs:
+      repro_ubuntu:
+        description: Ubuntu-only coverage attempts (1-256); 0 runs normal coverage
+        type: number
+        default: 0
   schedule:
     - cron: '0 8 * * *'  # Daily at midnight PST (8 AM UTC)
 env:
@@ -16,9 +21,36 @@ env:
 
 jobs:
 
+  repro_matrix:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.repro_ubuntu != 0 }}
+    runs-on: ubuntu-26.04
+    permissions: {}
+    outputs:
+      attempts: ${{ steps.matrix.outputs.attempts }}
+    steps:
+    - name: Generate the Ubuntu attempt matrix
+      id: matrix
+      shell: bash
+      env:
+        ATTEMPTS: ${{ inputs.repro_ubuntu }}
+      run: |
+        if [[ ! "$ATTEMPTS" =~ ^[1-9][0-9]{0,2}$ ]] || (( ATTEMPTS > 256 )); then
+          echo "::error::repro_ubuntu must be an integer from 0 to 256."
+          exit 1
+        fi
+        printf 'attempts=[%s]\n' "$(seq -s, "$ATTEMPTS")" >> "$GITHUB_OUTPUT"
+
   coverage_ubuntu:
 
+    needs: repro_matrix
+    if: ${{ !cancelled() && (needs.repro_matrix.result == 'success' || needs.repro_matrix.result == 'skipped') }}
+    name: ${{ matrix.attempt == 0 && 'coverage_ubuntu' || format('coverage_ubuntu (attempt {0})', matrix.attempt) }}
     runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        attempt: ${{ fromJSON(needs.repro_matrix.outputs.attempts || '[0]') }}
 
     defaults:
       run:
@@ -26,6 +58,11 @@ jobs:
 
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+    - name: Enable coverage debug logging
+      if: ${{ matrix.attempt != 0 || runner.debug == '1' }}
+      shell: bash
+      run: |
+        printf '%s\n' 'RUST_LOG=xtask=trace' 'RUST_BACKTRACE=full' 'CARGO_TERM_VERBOSE=true' >> "$GITHUB_ENV"
     - uses: ./.github/actions/ubuntu-setup
     - name: Free disk space
       run: |
@@ -57,7 +94,7 @@ jobs:
       if: ${{ steps.test-sock-coverage.outcome == 'success' }}
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:
-        name: coverage-report-ubuntu
+        name: ${{ matrix.attempt == 0 && 'coverage-report-ubuntu' || format('coverage-report-ubuntu-{0}', matrix.attempt) }}
         path: ./target/reports/
     - name: (TEST DELETE ME) check disk space
       run: df -h /
@@ -66,9 +103,24 @@ jobs:
       run: |
         echo "One or more tests failed."
         exit 1
+    - name: Log coverage failure diagnostics
+      if: ${{ failure() && (matrix.attempt != 0 || runner.debug == '1') }}
+      shell: bash
+      run: |
+        echo "::group::Coverage failure diagnostics"
+        df -h .
+        df -i .
+        rustc -vV || true
+        cargo llvm-cov --version || true
+        if [[ -d target/llvm-cov-target ]]; then
+          echo "Raw coverage profiles (size in bytes, modified time, path):"
+          find target/llvm-cov-target -type f -name '*.profraw' -printf '%s %T+ %p\n' | sort -n
+        fi
+        echo "::endgroup::"
 
   coverage_windows:
 
+    if: ${{ !inputs.repro_ubuntu }}
     runs-on: windows-2025-vs2026
 
     defaults:
