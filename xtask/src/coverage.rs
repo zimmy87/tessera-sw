@@ -125,7 +125,7 @@ impl Xtask for Coverage {
         // Clean existing llvm-cov artifacts unless --skip-clean is set
         if !self.skip_clean {
             log::info!("Cleaning existing llvm-cov artifacts");
-            cmd!(sh, "cargo llvm-cov clean --workspace").run()?;
+            cmd!(sh, "cargo -vv llvm-cov clean --workspace").run()?;
         } else {
             log::info!("Skipping llvm-cov cleanup");
         }
@@ -141,7 +141,7 @@ impl Xtask for Coverage {
         log::info!("Building all tests and running them with coverage");
         cmd!(
             sh,
-            "cargo llvm-cov nextest --no-report --no-fail-fast {command_args...}"
+            "cargo -vv llvm-cov nextest --continuous-mode --no-report --no-fail-fast {command_args...}"
         )
         .run()?;
 
